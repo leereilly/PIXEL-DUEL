@@ -1,39 +1,50 @@
-var loading_screen = {};
-var effect;
-var image;
-var mask = new Phaser.Rectangle();
-var spaceKey;
+var effects = require('../effects');
 
-loading_screen.create = function () {
-  effect = loading_screen.make.bitmapData();
-  effect.load('logo');
-
-  image = loading_screen.add.image(loading_screen.world.centerX, loading_screen.world.centerY, effect);
-  image.anchor.set(0.5);
-  image.scale.setTo(0.5, 0.5);
-  image.smoothed = false;
-
-  mask.setTo(0, 0, effect.width, loading_screen.cache.getImage('raster').height);
-
-  //  Tween the rasters
-  loading_screen.add.tween(mask).to( { y: -(mask.height - effect.height) }, 2000, Phaser.Easing.Sinusoidal.InOut, true, 0, 100, true);
-
-  //  Tween the image
-  loading_screen.add.tween(image.scale).to( { x: 1, y: 1 }, 1500, Phaser.Easing.Elastic.InOut, true, 100, 100, true);
-
-  this.spaceKey = loading_screen.input.keyboard.addKey(Phaser.Keyboard.SPACEBAR);
-  loading_screen.input.keyboard.addKeyCapture([ Phaser.Keyboard.SPACEBAR ]);
-};
-
-
-loading_screen.update = function () {
-  effect.alphaMask('raster', effect, mask);
-  // image.rotation += 0.001
-
-  if (this.spaceKey.isDown) {
-    loading_screen.sound.play('get_ready');
-    this.game.state.start('game');
+module.exports = {
+  create: function () {
+    this.logo = this.make.bitmapData();
+    this.logo.load('logo');
+    this.raster = new Phaser.Rectangle(0, 0, this.logo.width, this.cache.getImage('raster').height);
+    this.add.tween(this.raster).to({y: this.logo.height - this.raster.height}, 2000,
+      Phaser.Easing.Sinusoidal.InOut, true, 0, -1, true);
+    var title = this.add.image(320, 4, this.logo);
+    title.anchor.x = 0.5;
+    title.crop(new Phaser.Rectangle(0, 0, title.width, 138));
+    title.scale.setTo(0.5);
+    title.smoothed = false;
+    var state = this;
+    function label(x, y, text, color) {
+      var item = state.add.text(x, y, text, {font: 'bold 14px Courier New', fill: color});
+      item.anchor.setTo(0.5);
+      return item;
+    }
+    label(320, 87, 'Race to the called wall. First there shrinks by 5.', '#ffffff');
+    label(320, 106, 'Wrong wall grows you by 2. Reach zero to win.', '#ffffff');
+    label(320, 145, 'PRESS SPACE TO DUEL', '#ffffff');
+    function toggle(name, key, x) {
+      var button = label(x, 179, '', '#cccccc');
+      function refresh() {
+        button.text = '[' + key + '] ' + name.toUpperCase() + ': ' + (effects[name] ? 'ON' : 'OFF');
+      }
+      function change() { effects.toggle(name); refresh(); }
+      refresh();
+      button.inputEnabled = true;
+      button.events.onInputDown.add(change);
+      state.input.keyboard.addKey(Phaser.Keyboard[key]).onDown.add(change);
+    }
+    toggle('shake', 'S', 220);
+    toggle('flash', 'F', 420);
+    this.input.keyboard.addKey(Phaser.Keyboard.SPACEBAR).onDown.addOnce(function () {
+      state.state.start('game');
+    });
+  },
+  update: function () {
+    this.logo.alphaMask('raster', 'logo', this.raster);
+  },
+  shutdown: function () {
+    this.logo.destroy();
+    this.input.keyboard.removeKey(Phaser.Keyboard.S);
+    this.input.keyboard.removeKey(Phaser.Keyboard.F);
+    this.input.keyboard.removeKey(Phaser.Keyboard.SPACEBAR);
   }
 };
-
-module.exports = loading_screen;

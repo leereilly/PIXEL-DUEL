@@ -1,342 +1,219 @@
-var game = {};
-var p1_color = 0x00AAAA; // cyan
-var p2_color = 0xAA00AA; // magenta
-var starting_size = 32;
-var direction = "N/A";
-var filter;
-var sprite;
-var speed = 4;
-var acceleration = 200;
-var max_speed = 250;
-var drag = 0;
-var velocity = 100;
+var Duel = require('../duel');
+var effects = require('../effects');
+var directions = ['up', 'right', 'down', 'left'];
+var colors = ['#55ffff', '#ff55ff'];
+var tints = [0x55ffff, 0xff55ff];
+var countdown = 3000, callWindow = 5000, celebration = 800;
+var musicVolume = 0.2;
 
-
-var points_correct_wall   = 5;
-var points_incorrect_wall = 2;
-
-// visual effects
-var flash_timer = 300;
-var flash_timer_penalty = flash_timer * 10;
-var shake_timer = 300;
-var pointsAwarded = false;
-var gameOver = false;
-
-
-game.create = function () {
-  // use arcade physics
-  this.game.physics.startSystem(Phaser.Physics.ARCADE);
-
-  //  From http://glslsandbox.com/e#16133.0
-
-    var fragmentSrc = [
-
-      "precision mediump float;",
-
-      "uniform float     time;",
-      "uniform vec2      resolution;",
-
-      "#define PI 0.0001",
-
-      "void main( void ) {",
-
-          "vec2 p = ( gl_FragCoord.xy / resolution.xy ) - 0.5;",
-
-          "float sx = 0.2*sin( 25.0 * p.y - time * 5.);",
-
-          "float dy = 0.9/ ( 5. * abs(p.y - sx));",
-
-          "gl_FragColor = vec4( (p.x + 0.01) * dy, 0.01 * dy, dy-1.65, 5.0 );",
-
-      "}"
-  ];
-
-  filter = new Phaser.Filter(game, null, fragmentSrc);
-  filter.setResolution(640, 200);
-
-  sprite = game.add.sprite();
-  sprite.width = 2000;
-  sprite.height = 2000;
-
-  sprite.filters = [ filter ];
-
-  music = this.game.add.audio('music');
-  music.loopFull(0.5);
-  music.volume = 0.2;
-
-  p1_starting_size = starting_size;
-  p2_starting_size = starting_size;
-
-  binary = starting_size.toString(2);
-  n = "00000000".substr(binary.length) + binary;
-
-  p1_text = game.add.text(10, 10, n, {
-    font: "14px Courier new",
-    fill: "#55FFFF",
-    align: "left"
+function text(state, x, y, value, color, size) {
+  var label = state.add.text(x, y, value, {
+    font: 'bold ' + size + 'px Courier New', fill: color,
+    stroke: '#000000', strokeThickness: 3
   });
+  label.anchor.setTo(0.5);
+  return label;
+}
 
-  p2_text = game.add.text(565, 10, n, {
-    font: "14px Courier new",
-    fill: "#FF55FF",
-    align: "right"
-  });
+function binary(size) { return ('00000000' + size.toString(2)).slice(-8); }
 
+function backdrop(state) {
+  if (state.game.renderType !== Phaser.WEBGL) { return; }
+  var filter = new Phaser.Filter(state.game, null, [
+    'precision mediump float;',
+    'uniform float time; uniform vec2 resolution;',
+    'void main(void) {',
+    'vec2 p = gl_FragCoord.xy / resolution.xy - 0.5;',
+    'float sx = 0.2*sin(25.0*p.y - time*5.0);',
+    'float dy = 0.9/(5.0*max(abs(p.y-sx), 0.001));',
+    'gl_FragColor = vec4(clamp(vec3((p.x+0.01)*dy, 0.01*dy, dy-1.65), 0.0, 1.0)*0.4, 1.0);',
+    '}'
+  ]);
+  filter.setResolution(state.world.width, state.world.height);
+  var bg = state.add.sprite();
+  bg.width = state.world.width;
+  bg.height = state.world.height;
+  bg.filters = [filter];
+  state.wave = filter;
+}
 
-  // start the clock
-  ticker = 0;
+module.exports = {
+  create: function () {
+    var state = this;
+    this.physics.startSystem(Phaser.Physics.ARCADE);
+    this.duel = new Duel();
+    this.lastCall = null;
+    this.callEvent = null;
+    this.wave = null;
+    backdrop(this);
+    this.walls = directions.map(function (side, i) {
+      var key = ['top_wall', 'right_wall', 'bottom_wall', 'left_wall'][i];
+      var wall = state.add.sprite(i === 1 ? state.world.width - 1 : 0,
+        i === 2 ? state.world.height - 1 : 0, key);
+      state.physics.arcade.enable(wall);
+      wall.body.immovable = true;
+      wall.side = side;
+      return wall;
+    });
+    this.marker = this.add.graphics(0, 0);
+    this.players = [0, 1].map(function (i) {
+      var player = state.add.sprite(320 + (i ? 64 : -64), 100, 'player' + (i + 1));
+      player.anchor.setTo(0.5);
+      player.scale.setTo(state.duel.sizes[i]);
+      state.physics.arcade.enable(player);
+      player.body.maxVelocity.setTo(350);
+      player.body.drag.setTo(500);
+      player.body.bounce.setTo(0.5);
+      player.body.mass = 2;
+      player.index = i;
+      player.contacts = {};
+      return player;
+    });
+    var keyboard = this.input.keyboard;
+    this.controls = [keyboard.addKeys({up: 87, left: 65, down: 83, right: 68}),
+      keyboard.createCursorKeys()];
+    this.scores = [text(this, 70, 18, '', colors[0], 14), text(this, 570, 18, '', colors[1], 14)];
+    this.refreshScore(0);
+    this.refreshScore(1);
+    this.status = text(this, 320, 18, 'READY  3', '#ffffff', 16);
+    this.hints = [text(this, 256, 135, 'P1: WASD', colors[0], 14),
+      text(this, 384, 135, 'P2: \u2191\u2193\u2190\u2192', colors[1], 14)];
 
-  // directions
-  direction  = "";
-  directions = ["up", "down", "left", "right"];
+    this.clips = {};
+    ['music', 'claim', 'penalty', 'tap', 'get_ready', 'pixel1_wins', 'pixel2_wins']
+      .concat(directions).forEach(function (name) { state.clips[name] = state.add.audio(name); });
+    this.clips.music.loopFull(musicVolume);
+    this.say('get_ready');
+    this.time.events.add(1000, function () { this.status.text = 'SET  2'; }, this);
+    this.time.events.add(2000, function () { this.status.text = 'SET  1'; }, this);
+    this.callEvent = this.time.events.add(countdown, this.nextCall, this);
+  },
 
-  // build some walls
-  left_wall   = this.game.add.sprite(0, 0, 'left_wall');
-  right_wall  = this.game.add.sprite(639, 0, 'right_wall');
-  top_wall    = this.game.add.sprite(0, 0, 'top_wall');
-  bottom_wall = this.game.add.sprite(0, 199, 'bottom_wall');
+  refreshScore: function (i) {
+    this.scores[i].text = 'P' + (i + 1) + ' ' + binary(this.duel.sizes[i]);
+  },
 
-  // make the walls a lil' bouncy
-  this.game.physics.arcade.enable(left_wall);
-  left_wall.body.immovable = true;
-  this.game.physics.arcade.enable(right_wall);
-  right_wall.body.immovable = true;
-  this.game.physics.arcade.enable(top_wall);
-  top_wall.body.immovable = true;
-  this.game.physics.arcade.enable(bottom_wall);
-  bottom_wall.body.immovable = true;
+  say: function (name) {
+    if (this.voice) { this.voice.stop(); }
+    this.voice = this.clips[name];
+    this.voice.onStop.addOnce(function () { this.clips.music.volume = musicVolume; }, this);
+    this.clips.music.volume = 0.06;
+    this.voice.play();
+  },
 
-  // introduce player1
-  player1 = this.game.add.sprite(this.game.world.centerX - (starting_size * 2), this.game.world.centerY, 'player1');
-  player1.anchor.setTo(0.5, 0.5);
-  player1.scale.setTo(starting_size, starting_size);
-  this.game.physics.arcade.enable(player1);
-  player1.enableBody = true;
-  player1.body.drag.set(70);
-  player1.body.bounce.setTo(0.5);
-  player1.body.collideWorldBounds = false;
-  player1.body.mass = 2;
+  nextCall: function () {
+    this.hints.forEach(function (label) { label.visible = false; });
+    var choices = directions.filter(function (side) { return side !== this.lastCall; }, this);
+    this.lastCall = choices[this.rnd.integerInRange(0, choices.length - 1)];
+    this.duel.call(this.lastCall);
+    this.status.text = 'GO ' + this.lastCall.toUpperCase();
+    this.drawTarget(this.lastCall);
+    this.say(this.lastCall);
+    this.callEvent = this.time.events.add(callWindow, this.nextCall, this);
+  },
 
-  // introduce player2
-  player2 = this.game.add.sprite(this.game.world.centerX + (starting_size * 2), this.game.world.centerY, 'player2');
-  player2.anchor.setTo(0.5, 0.5);
-  player2.scale.setTo(starting_size, starting_size);
-  this.game.physics.arcade.enable(player2);
-  player2.enableBody = true;
-  player2.body.drag.set(70);
-  player2.body.bounce.setTo(0.5);
-  player2.body.collideWorldBounds = false;
-  player2.angle += 180;
-  player2.body.mass = 2;
+  drawTarget: function (side) {
+    var g = this.marker;
+    g.clear();
+    var horizontal = side === 'up' || side === 'down';
+    var length = horizontal ? this.world.width : this.world.height;
+    var edge = side === 'right' ? this.world.width - 2 : side === 'down' ? this.world.height - 2 : 2;
+    var inward = side === 'up' || side === 'left' ? 1 : -1;
+    function point(along, depth, move) {
+      var cross = edge + inward * depth;
+      g[move ? 'moveTo' : 'lineTo'](horizontal ? along : cross, horizontal ? cross : along);
+    }
+    g.lineStyle(3, 0xffffff, 1);
+    point(0, 0, true);
+    point(length, 0);
+    for (var i = 16; i < length; i += 32) {
+      point(i - 4, 3, true);
+      point(i, 8);
+      point(i + 4, 3);
+    }
+  },
 
-  // enable cursor keys for p1
-  cursors = this.input.keyboard.createCursorKeys();
+  update: function () {
+    if (this.wave) { this.wave.update(); }
+    if (!this.lastCall || this.duel.winner !== null) { return; }
+    this.players.forEach(function (player, i) {
+      var keys = this.controls[i], body = player.body;
+      body.acceleration.setTo(600 * (keys.right.isDown - keys.left.isDown),
+        600 * (keys.down.isDown - keys.up.isDown));
+      // Re-arm a contact only after the square has cleared the edge.
+      if (body.x > 3) { player.contacts.left = false; }
+      if (body.right < this.world.width - 3) { player.contacts.right = false; }
+      if (body.y > 3) { player.contacts.up = false; }
+      if (body.bottom < this.world.height - 3) { player.contacts.down = false; }
+      this.physics.arcade.collide(player, this.walls, this.contact, null, this);
+    }, this);
+    this.physics.arcade.collide(this.players[0], this.players[1]);
+  },
 
-  // enable WASD keys for p2
-  wasd = {
-    up: game.input.keyboard.addKey(Phaser.Keyboard.W),
-    down: game.input.keyboard.addKey(Phaser.Keyboard.S),
-    left: game.input.keyboard.addKey(Phaser.Keyboard.A),
-    right: game.input.keyboard.addKey(Phaser.Keyboard.D),
-  };
+  contact: function (player, wall) {
+    if (player.contacts[wall.side] || this.duel.winner !== null) { return; }
+    player.contacts[wall.side] = true;
+    var i = player.index, delta = this.duel.hit(i, wall.side);
+    var x = wall.side === 'left' ? 3 : wall.side === 'right' ? this.world.width - 3 : player.x;
+    var y = wall.side === 'up' ? 3 : wall.side === 'down' ? this.world.height - 3 : player.y;
+    this.clips[delta < 0 ? 'claim' : delta > 0 ? 'penalty' : 'tap'].play();
+    if (delta < 0) {
+      this.marker.clear();
+      this.time.events.remove(this.callEvent);
+      this.status.text = 'P' + (i + 1) + ' CLAIMS!';
+      for (var n = 0; n < 5; n++) {
+        var angle = n * 2 * Math.PI / 5;
+        var px = Phaser.Math.clamp(player.x, 16, this.world.width - 16);
+        var py = Phaser.Math.clamp(player.y, 16, this.world.height - 16);
+        this.spark(px + 14 * Math.cos(angle), py + 14 * Math.sin(angle), px, py, i, 260);
+      }
+      if (this.duel.winner === null) {
+        this.callEvent = this.time.events.add(celebration, this.nextCall, this);
+      }
+    } else {
+      this.spark(x, y, x + (wall.side === 'left' ? 8 : wall.side === 'right' ? -8 : 0),
+        y + (wall.side === 'up' ? 8 : wall.side === 'down' ? -8 : 0), i, 140);
+    }
+    if (delta) {
+      this.refreshScore(i);
+      player.scale.setTo(this.duel.sizes[i]);
+      var label = text(this, Phaser.Math.clamp(player.x, 35, this.world.width - 35),
+        Phaser.Math.clamp(player.y - 20, 54, this.world.height - 16),
+        'P' + (i + 1) + (delta < 0 ? ' -5' : ' +2'), colors[i], 14);
+      this.fade(label, label.x, label.y - 14, 650);
+    }
+    if (this.duel.winner !== null) { this.finish(); }
+  },
 
-  player2.body.maxVelocity.setTo(max_speed, max_speed);
-  player2.body.drag.setTo(drag, drag);
+  fade: function (item, x, y, duration) {
+    this.add.tween(item).to({x: x, y: y, alpha: 0}, duration, Phaser.Easing.Linear.None, true)
+      .onComplete.addOnce(function () { item.destroy(); });
+  },
+
+  spark: function (x, y, endX, endY, i, duration) {
+    var bit = this.add.graphics(x, y);
+    bit.beginFill(tints[i]);
+    bit.drawRect(-2, -2, 4, 4);
+    bit.endFill();
+    this.fade(bit, endX, endY, duration);
+  },
+
+  finish: function () {
+    var winner = this.duel.winner;
+    this.time.events.remove(this.callEvent);
+    this.marker.clear();
+    this.players.forEach(function (player) { player.body.moves = false; });
+    this.status.text = 'PIXEL ' + (winner + 1) + ' WINS!';
+    if (effects.flash) { this.camera.flash(tints[winner], 180); }
+    if (effects.shake) { this.camera.shake(0.012, 180); }
+    this.clips.music.stop();
+    this.say('pixel' + (winner + 1) + '_wins');
+    this.time.events.add(1800, function () { this.state.start('loading_screen'); }, this);
+  },
+
+  shutdown: function () {
+    if (this.voice) { this.voice.stop(); }
+    this.voice = null;
+    Object.keys(this.clips).forEach(function (key) { this.clips[key].destroy(); }, this);
+  }
 };
-
-game.update = function () {
-  if (gameOver == true) {
-      this.game.state.start('loading_screen');
-  }
-
-  filter.update(game.input.activePointer);
-
-  // update the diddy ticker
-  ticker = ticker + 1;
-
-  if (ticker % 300 == 0) {
-    direction = directions[Math.floor(Math.random()*directions.length)];
-    console.debug("DIRECTION now " + direction);
-    pointsAwarded = false;
-
-    if (direction == "up") {
-      game.sound.play('up');
-    } else if (direction == "down") {
-      game.sound.play('down');
-    } else if (direction == "left") {
-      game.sound.play('left');
-    } else if (direction == "right") {
-      game.sound.play('right');
-    }
-  }
-
-  // velocity controls for p1
-  if (wasd.up.isDown) {
-      // player1.body.acceleration.x = Math.cos(player1.rotation) * acceleration;
-      // player1.body.acceleration.y = Math.sin(player1.rotation) * acceleration;
-      this.game.physics.arcade.accelerationFromRotation(player1.rotation, 100, player1.body.acceleration);
-  } else {
-      player1.body.acceleration.set(0);
-  }
-
-  // velocity controls for p2
-  if (cursors.up.isDown) {
-      // player2.body.acceleration.x = Math.cos(player2.rotation) * acceleration;
-      // player2.body.acceleration.y = Math.sin(player2.rotation) * acceleration;
-      this.game.physics.arcade.accelerationFromRotation(player2.rotation, 100, player2.body.acceleration);
-
-  } else {
-      player2.body.acceleration.set(0);
-  }
-
-  // steering controls for p1
-  if (wasd.left.isDown) {
-      player1.body.angularVelocity = -300;
-  } else if (wasd.right.isDown) {
-      player1.body.angularVelocity = 300;
-  } else {
-      player1.body.angularVelocity = 0;
-  }
-
-  // steering controls for p2
-  if (cursors.left.isDown) {
-      player2.body.angularVelocity = -300;
-  } else if (cursors.right.isDown) {
-      player2.body.angularVelocity = 300;
-  } else {
-      player2.body.angularVelocity = 0;
-  }
-
-  // this is what it's like when world collide for p1
-  game.physics.arcade.collide(player1, left_wall, calculate_score, null);
-	game.physics.arcade.collide(player1, right_wall, calculate_score, null);
-  game.physics.arcade.collide(player1, top_wall, calculate_score, null);
-  game.physics.arcade.collide(player1, bottom_wall, calculate_score, null);
-
-  // this is what it's like when world collide for p2
-  game.physics.arcade.collide(player2, left_wall, calculate_score, null);
-	game.physics.arcade.collide(player2, right_wall, calculate_score, null);
-  game.physics.arcade.collide(player2, top_wall, calculate_score, null);
-  game.physics.arcade.collide(player2, bottom_wall, calculate_score, null);
-
-  game.physics.arcade.collide(player1, player2)
-
-}
-
-calculate_score = function(player, wall) {
-  score = 0;
-  velocity = 0;
-
-  console.debug("Calculating score for " + player.key + " against wall " + wall.key);
-
-  if (wall.key == "top_wall") {
-    if (direction == "up" && !pointsAwarded) {
-      console.debug ("Top wall struck! + " + points_correct_wall);
-      pointsAwarded = true;
-      score = -points_correct_wall;
-    }
-
-    else {
-      console.debug ("Top wall incorrect! - " + points_incorrect_wall);
-      score = score + points_incorrect_wall;
-    }
-  }
-
-  else if (wall.key == "bottom_wall" && !pointsAwarded) {
-    if (direction == "down") {
-      console.debug ("Bottom wall struck! + " + points_correct_wall);
-      pointsAwarded = true;
-      score = -points_correct_wall;
-    }
-
-    else {
-      console.debug ("Bottom wall incorrect! - " + points_incorrect_wall)
-      score = score + points_incorrect_wall;
-    }
-  }
-
-  else if (wall.key == "left_wall" && !pointsAwarded) {
-    if (direction == "left") {
-      console.debug ("Left wall struck! + " + points_correct_wall);
-      pointsAwarded = true;
-      score = -points_correct_wall;
-    }
-
-    else {
-      console.debug ("Left wall incorrect! - " + points_incorrect_wall);
-      score = score + points_incorrect_wall;
-    }
-  }
-
-  else if (wall.key == "right_wall" && !pointsAwarded) {
-    if (direction == "right") {
-      console.debug ("Right wall struck! + " + points_correct_wall);
-      pointsAwarded = true;
-      score = -points_correct_wall;
-    }
-
-    else {
-      console.debug ("Right wall incorrect! - " + points_incorrect_wall);
-      score = score + points_incorrect_wall;
-    }
-  }
-
-  if (player.key == "player1") {
-    console.debug("Awarding points and resizing for player 1");
-    p1_starting_size = p1_starting_size + score;
-    player1.scale.setTo(p1_starting_size, p1_starting_size);
-    game.camera.flash(p1_color, flash_timer);
-    p1_binary = p1_starting_size.toString(2);
-    p1_n = "00000000".substr(p1_binary.length) + p1_binary;
-    p1_text.setText(p1_n);
-    game.sound.play('beep');
-    game.camera.shake(0.15, shake_timer);
-
-    if (p1_starting_size <= 0) {
-      game.sound.stopAll();
-      game.sound.play('pixel1_wins');
-      gameOver = true;
-    }
-
-    else if (p1_starting_size > 200) {
-      game.sound.stopAll();
-      game.sound.play('pixel2_wins');
-      gameOver = true;
-    }
-
-    else {
-      p1_text.setText(p1_n);
-      game.sound.play('beep');
-      game.camera.shake(0.15, shake_timer);
-    }
-  }
-
-  else {
-    console.debug("Awarding points and resizing for player 2");
-    p2_starting_size = p2_starting_size + score;
-    player2.scale.setTo(p2_starting_size, p2_starting_size);
-    game.camera.flash(p2_color, flash_timer);
-    p2_binary = p2_starting_size.toString(2);
-    p2_n = "00000000".substr(p2_binary.length) + p2_binary;
-
-    if (p2_starting_size <= 0) {
-      game.sound.stopAll();
-      game.sound.play('pixel2_wins');
-      gameOver = true;
-    }
-
-    else if (p2_starting_size > 200) {
-      game.sound.stopAll();
-      game.sound.play('pixel1_wins');
-      gameOver = true;
-    }
-
-    else {
-      p2_text.setText(p2_n);
-      game.sound.play('beep');
-      game.camera.shake(0.15, shake_timer);
-    }
-  }
-}
-
-module.exports = game;

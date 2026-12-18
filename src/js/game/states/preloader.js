@@ -41,7 +41,9 @@ preloader.preload = function () {
 
   // audio
   this.game.load.audio('music', 'audio/music.mp3');
-  this.game.load.audio('beep', 'audio/boom.mp3');
+  this.game.load.audio('claim', 'audio/claim.wav');
+  this.game.load.audio('penalty', 'audio/penalty.wav');
+  this.game.load.audio('tap', 'audio/tap.wav');
   this.game.load.audio('get_ready', 'audio/ready-set-pixelduel.mp3');
   this.game.load.audio('pixel1_wins', 'audio/pixel-one-wins.mp3');
   this.game.load.audio('pixel2_wins', 'audio/pixel-two-wins.mp3');

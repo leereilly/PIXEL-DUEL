@@ -8,6 +8,15 @@ The latest release is playable on https://leereilly.itch.io/pixel-duel.
 
 The latest build in the `/docs` folder is always playable at http://leereilly.net/PIXEL-DUEL/.
 
+**How to duel:** Press Space. Player 1 uses WASD; Player 2 uses the arrow keys.
+After the countdown, race to the edge marked with white chevrons. The first
+pixel there shrinks by 5. Hitting a wrong wall grows you by 2. Between calls,
+all walls are neutral. Reach size zero to win, or let your rival grow past 200.
+The binary counters show how much size you have left.
+
+On the title screen, click **Shake** or **Flash** (or press **S** or **F**) to
+toggle each victory effect independently. Both settings are saved locally.
+
 ## Building locally
 
 * Install the project's various NPM dependencies:

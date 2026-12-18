@@ -4,7 +4,7 @@
   "description": "Ludum Dare 38 Entry",
   "main": "build/js/app.min.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node test/duel.js"
   },
   "repository": {
     "type": "git",
